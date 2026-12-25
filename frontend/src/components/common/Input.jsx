@@ -1,7 +1,7 @@
 // src/components/common/Input.jsx
 import React from 'react';
 
-const Input = ({ label, error, helperText, ...props }) => {
+const Input = ({ label, error, ...props }) => {
   return (
     <div className="flex flex-col mb-4 w-full">
       {label && (

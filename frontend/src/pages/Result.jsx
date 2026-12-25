@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useLocation, Link } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import Papa from 'papaparse'; 
 import { FaExternalLinkAlt, FaArrowLeft, FaCalendarAlt, FaMapMarkerAlt, FaInfoCircle, FaSearch } from 'react-icons/fa';
 
@@ -32,6 +32,7 @@ const Result = () => {
             setLoading(false);
           },
           error: (err) => {
+            console.error(err);
             setError("데이터 파싱 중 에러가 발생했습니다.");
             setLoading(false);
           }
