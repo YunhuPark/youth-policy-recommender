@@ -1,9 +1,11 @@
 """Synthetic policy constraints must hold before recommendation ranking."""
 import copy
+from datetime import datetime
 
 import pytest
 
 from agents.agent3_matching import Agent3
+import agents.agent3_matching as matching
 
 
 PROFILE = {"age": 26, "region": "서울", "income": 1000,
@@ -12,6 +14,44 @@ POLICY = {"policy_id": "eligible", "title": "가상 학습 지원", "category": 
           "target_age_min": 18, "target_age_max": 34, "target_regions": ["서울"],
           "target_employment": ["학생"], "target_income_max": 2000,
           "benefit": "최대 1억원 지원", "budget_max": 10000, "deadline": "상시"}
+
+
+@pytest.fixture
+def fixed_clock(monkeypatch):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2030, 6, 15, 12, 0)
+    monkeypatch.setattr(matching, 'datetime', Clock)
+
+
+@pytest.mark.parametrize('deadline', ['2030-06-15', '2030.6.15', '2030/06/15', '2030년 6월 15일'])
+def test_deadline_date_includes_the_whole_day(fixed_clock, deadline):
+    assert Agent3()._is_deadline_expired(deadline) is False
+    assert Agent3().match_policies(PROFILE, [dict(POLICY, deadline=deadline)], min_score=0)
+
+
+@pytest.mark.parametrize('deadline', ['2030-06-01 ~ 2030-06-30',
+    '2030.6.1~2030.6.30', '2030/6/1 ～ 2030/6/30',
+    '2030년 6월 1일부터 2030년 6월 30일', '2030-06-01 - 2030-06-30'])
+def test_application_period_uses_its_end_date(fixed_clock, deadline):
+    assert Agent3()._is_deadline_expired(deadline) is False
+    assert Agent3().match_policies(PROFILE, [dict(POLICY, deadline=deadline)], min_score=0)
+
+
+@pytest.mark.parametrize('deadline,expired', [('2030-06-14', True), ('2030-06-16', False),
+    ('2030-06-01 ~ 2030-06-14', True), ('2030-06-01 ~ 2030-06-15', False),
+    ('2030년 5월', True), ('2030년 6월', False), ('2029년', True), ('2030년', False), ('상시', False)])
+def test_existing_expired_and_open_deadline_cases(fixed_clock, deadline, expired):
+    assert Agent3()._is_deadline_expired(deadline) is expired
+
+
+@pytest.mark.parametrize('deadline,expired', [('2030-06-15 09:00', True),
+    ('2030-06-15 18:00', False), ('2030-06-15T12:00', True),
+    ('2030-06-01 ~ 2030-06-15 18:00', False),
+    ('2030-06-15 12:00:30', False), ('2030-06-15 11:59:59', True)])
+def test_explicit_deadline_time_is_not_extended_to_the_whole_day(fixed_clock, deadline, expired):
+    assert Agent3()._is_deadline_expired(deadline) is expired
 
 
 @pytest.mark.parametrize('minimum', [0, 30])

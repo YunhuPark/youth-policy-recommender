@@ -445,7 +445,8 @@ class Agent3:
 
     def _is_deadline_expired(self, deadline: str) -> bool:
         """
-        마감일이 지났는지 확인
+        마감일이 지났는지 확인. 날짜만 있으면 당일을 포함하고,
+        명시적인 기간은 종료일을 사용한다. 시각은 기존 서버 현지 시각 기준이다.
         
         Args:
             deadline (str): 마감일 문자열 (다양한 형식)
@@ -475,12 +476,26 @@ class Agent3:
                 r'(\d{4})년\s*(\d{1,2})월\s*(\d{1,2})일',  # 2025년 1월 31일
             ]
             
-            for pattern in date_patterns:
-                match = re.search(pattern, deadline)
-                if match:
-                    year, month, day = int(match.group(1)), int(match.group(2)), int(match.group(3))
-                    deadline_date = datetime(year, month, day)
-                    return deadline_date < now
+            matches = sorted(
+                (match for pattern in date_patterns for match in re.finditer(pattern, deadline)),
+                key=lambda match: match.start(),
+            )
+            if matches:
+                match = matches[0]
+                # 명시적인 신청 기간이면 시작일이 아니라 종료일을 마감일로 쓴다.
+                if len(matches) > 1 and re.fullmatch(
+                    r'\s*(?:~|∼|〜|～|–|—|-|부터|to)\s*',
+                    deadline[match.end():matches[1].start()], re.IGNORECASE,
+                ):
+                    match = matches[1]
+                year, month, day = map(int, match.groups())
+                deadline_date = datetime(year, month, day)
+                time_match = re.match(r'[ T]*(\d{1,2}):(\d{2})(?::(\d{2}))?(?![\d:])', deadline[match.end():])
+                if time_match:
+                    hour, minute, second = (int(value or 0) for value in time_match.groups())
+                    return deadline_date.replace(hour=hour, minute=minute, second=second) <= now
+                # 날짜만 적힌 마감일은 당일 전체를 포함한다. 서버의 기존 현지 시각 기준을 유지한다.
+                return deadline_date.date() < now.date()
             
             # 2. 연도와 월만 있는 경우 (2025년 1월 말)
             month_pattern = r'(\d{4})년?\s*(\d{1,2})월'
