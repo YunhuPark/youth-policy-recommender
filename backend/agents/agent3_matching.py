@@ -484,7 +484,7 @@ class Agent3:
                 match = matches[0]
                 # 명시적인 신청 기간이면 시작일이 아니라 종료일을 마감일로 쓴다.
                 if len(matches) > 1 and re.fullmatch(
-                    r'\s*(?:~|∼|〜|～|–|—|-|부터|to)\s*',
+                    r'(?:[ T]*\d{1,2}:\d{2}(?::\d{2})?)?\s*(?:~|∼|〜|～|–|—|-|부터|to)\s*',
                     deadline[match.end():matches[1].start()], re.IGNORECASE,
                 ):
                     match = matches[1]

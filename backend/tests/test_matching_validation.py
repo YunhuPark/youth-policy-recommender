@@ -39,6 +39,11 @@ def test_application_period_uses_its_end_date(fixed_clock, deadline):
     assert Agent3().match_policies(PROFILE, [dict(POLICY, deadline=deadline)], min_score=0)
 
 
+def test_application_period_with_start_and_end_times_uses_the_end(fixed_clock):
+    deadline = '2030-06-01 09:00 ~ 2030-06-30 18:00'
+    assert Agent3()._is_deadline_expired(deadline) is False
+
+
 @pytest.mark.parametrize('deadline,expired', [('2030-06-14', True), ('2030-06-16', False),
     ('2030-06-01 ~ 2030-06-14', True), ('2030-06-01 ~ 2030-06-15', False),
     ('2030년 5월', True), ('2030년 6월', False), ('2029년', True), ('2030년', False), ('상시', False)])
