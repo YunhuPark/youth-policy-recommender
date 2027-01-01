@@ -158,3 +158,26 @@ def test_normal_orchestrator_returns_profile_capability_usable_for_update(client
     headers = {"Authorization": "Bearer " + result["access_token"]}
     assert api.get("/api/profile/" + result["profile_id"], headers=headers).status_code == 200
     assert api.put("/api/profile/" + result["profile_id"], headers=headers, json=dict(PROFILE, income=2000)).status_code == 200
+
+
+def test_orchestrator_only_presents_policies_with_matching_constraints(client, monkeypatch):
+    from agents.agent2_data import Agent2
+    api, _ = client
+    policy = {
+        "policy_id": "eligible", "title": "Synthetic education support", "category": "교육",
+        "target_age_min": 18, "target_age_max": 34, "target_regions": ["서울"],
+        "target_employment": ["학생"], "target_income_max": 4000,
+        "benefit": "학습 지원", "budget_max": 10000, "deadline": "상시",
+    }
+    policies = [policy, dict(policy, policy_id="age", target_age_min=30),
+                dict(policy, policy_id="region", target_regions=["부산"]),
+                dict(policy, policy_id="income", target_income_max=1000),
+                dict(policy, policy_id="employment", target_employment=["재직자"]),
+                dict(policy, policy_id="broken", title=None)]
+    monkeypatch.setattr(Agent2, "get_policies_from_db", lambda *args: {
+        "success": True, "policies": copy.deepcopy(policies)})
+    response = api.post("/api/orchestrator", json=dict(PROFILE, min_score=0, max_results=10))
+    assert response.status_code == 200
+    result = response.json()
+    assert result["success"] is True, result
+    assert [p["policy_id"] for p in result["recommendation_result"]["recommendations"]] == ["eligible"]

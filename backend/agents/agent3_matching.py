@@ -4,10 +4,20 @@ Agent 3: 정책 매칭 및 점수 계산 에이전트
 """
 
 import re
+import math
 import uuid
 from datetime import datetime, timedelta
 from typing import Dict, Any, Optional, List, Tuple
 from pydantic import BaseModel, Field
+
+
+def _nonnegative_number(value) -> bool:
+    return type(value) in (int, float) and value >= 0 and math.isfinite(value)
+
+
+def _text_list(value) -> bool:
+    return value is None or (isinstance(value, list) and all(
+        isinstance(item, str) and bool(item.strip()) for item in value))
 
 
 class MatchingResult(BaseModel):
@@ -99,9 +109,16 @@ class Agent3:
     def check_age_match(self, user_age: int, policy_age_min: Optional[int], policy_age_max: Optional[int]) -> Tuple[bool, float]:
         """나이 조건 매칭 검사 - 0 또는 None은 제한 없음으로 처리"""
         try:
+            if not _nonnegative_number(user_age) or user_age == 0:
+                return False, 0.0
+            if any(value is not None and not _nonnegative_number(value)
+                   for value in (policy_age_min, policy_age_max)):
+                return False, 0.0
             # 0 또는 None이면 제한 없음으로 간주
             p_min = policy_age_min if policy_age_min and policy_age_min > 0 else 0
             p_max = policy_age_max if policy_age_max and policy_age_max > 0 else 100
+            if p_min > p_max:
+                return False, 0.0
             
             # 둘 다 0이면 나이 제한 없음
             if p_min == 0 and p_max == 100:
@@ -128,24 +145,22 @@ class Agent3:
 
         except Exception as e:
             print(f"⚠️ 나이 매칭 검사 오류: {e}")
-            return True, self.condition_weights["age"] * 0.5 # 오류시 관대하게 판정
+            return False, 0.0
 
     def check_region_match(self, user_region: str, policy_regions: Optional[List[str]]) -> Tuple[bool, float]:
         """지역 조건 매칭 검사 - 광역시/도 레벨 매칭"""
         try:
+            if not isinstance(user_region, str) or not user_region.strip() or not _text_list(policy_regions):
+                return False, 0.0
             # 지역 제한 없으면 무조건 매칭
             if not policy_regions or len(policy_regions) == 0:
                 return True, self.condition_weights["region"]
 
             # "전국" 정책은 모든 사용자에게 매칭
             for pr in policy_regions:
-                if "전국" in pr:
+                if pr.strip() in ("전국", "전체", "전 지역"):
                     return True, self.condition_weights["region"]
             
-            # 사용자 지역이 비어있으면 매칭 허용
-            if not user_region:
-                return True, self.condition_weights["region"] * 0.5
-
             # 지역 정규화 함수
             def normalize(region):
                 """광역시/도 레벨로 정규화"""
@@ -207,11 +222,15 @@ class Agent3:
 
         except Exception as e:
             print(f"⚠️ 지역 매칭 검사 오류: {e}")
-            return True, self.condition_weights["region"] * 0.5
+            return False, 0.0
 
     def check_income_match(self, user_income: int, policy_income_max: Optional[int]) -> Tuple[bool, float]:
         """소득 조건 매칭 검사"""
         try:
+            if not _nonnegative_number(user_income):
+                return False, 0.0
+            if policy_income_max is not None and not _nonnegative_number(policy_income_max):
+                return False, 0.0
             # 소득 제한이 없는 경우
             if policy_income_max is None or policy_income_max == 0:
                 return True, self.condition_weights["income"]
@@ -229,11 +248,13 @@ class Agent3:
                 return False, 0.0
 
         except Exception as e:
-             return True, self.condition_weights["income"] * 0.5
+            return False, 0.0
 
     def check_employment_match(self, user_employment: str, policy_employment: Optional[List[str]]) -> Tuple[bool, float]:
         """고용 상태 조건 매칭 검사"""
         try:
+            if not isinstance(user_employment, str) or not user_employment.strip() or not _text_list(policy_employment):
+                return False, 0.0
             # 고용 상태 제한 없으면 매칭
             if not policy_employment or len(policy_employment) == 0:
                 return True, self.condition_weights["employment"]
@@ -249,7 +270,7 @@ class Agent3:
                 return False, 0.0
 
         except Exception as e:
-            return True, self.condition_weights["employment"] * 0.5
+            return False, 0.0
 
     def calculate_benefit_score(self, benefit: str, budget_max: Optional[int] = None) -> float:
         """
@@ -424,7 +445,8 @@ class Agent3:
 
     def _is_deadline_expired(self, deadline: str) -> bool:
         """
-        마감일이 지났는지 확인
+        마감일이 지났는지 확인. 날짜만 있으면 당일을 포함하고,
+        명시적인 기간은 종료일을 사용한다. 시각은 기존 서버 현지 시각 기준이다.
         
         Args:
             deadline (str): 마감일 문자열 (다양한 형식)
@@ -454,12 +476,26 @@ class Agent3:
                 r'(\d{4})년\s*(\d{1,2})월\s*(\d{1,2})일',  # 2025년 1월 31일
             ]
             
-            for pattern in date_patterns:
-                match = re.search(pattern, deadline)
-                if match:
-                    year, month, day = int(match.group(1)), int(match.group(2)), int(match.group(3))
-                    deadline_date = datetime(year, month, day)
-                    return deadline_date < now
+            matches = sorted(
+                (match for pattern in date_patterns for match in re.finditer(pattern, deadline)),
+                key=lambda match: match.start(),
+            )
+            if matches:
+                match = matches[0]
+                # 명시적인 신청 기간이면 시작일이 아니라 종료일을 마감일로 쓴다.
+                if len(matches) > 1 and re.fullmatch(
+                    r'(?:[ T]*\d{1,2}:\d{2}(?::\d{2})?)?\s*(?:~|∼|〜|～|–|—|-|부터|to)\s*',
+                    deadline[match.end():matches[1].start()], re.IGNORECASE,
+                ):
+                    match = matches[1]
+                year, month, day = map(int, match.groups())
+                deadline_date = datetime(year, month, day)
+                time_match = re.match(r'[ T]*(\d{1,2}):(\d{2})(?::(\d{2}))?(?![\d:])', deadline[match.end():])
+                if time_match:
+                    hour, minute, second = (int(value or 0) for value in time_match.groups())
+                    return deadline_date.replace(hour=hour, minute=minute, second=second) <= now
+                # 날짜만 적힌 마감일은 당일 전체를 포함한다. 서버의 기존 현지 시각 기준을 유지한다.
+                return deadline_date.date() < now.date()
             
             # 2. 연도와 월만 있는 경우 (2025년 1월 말)
             month_pattern = r'(\d{4})년?\s*(\d{1,2})월'
@@ -524,11 +560,9 @@ class Agent3:
                     f"나이 조건 부합 ({policy.get('target_age_min') or '제한없음'}-{policy.get('target_age_max') or '제한없음'}세)"
                 )
             else:
-                # 나이 조건 미달시 큰 감점
-                condition_score -= 30
-                match_reasons.append("나이 조건 미달")
+                return 0.0, ["나이 조건 불일치 또는 확인 불가"]
 
-            # 지역 조건 체크 - 유연한 매칭
+            # 명시된 조건은 순위 점수로 상쇄하지 않는다.
             region_match, region_score = self.check_region_match(
                 user_profile.get("region", ""),
                 policy.get("target_regions", [])
@@ -539,13 +573,11 @@ class Agent3:
                 regions_str = ", ".join(policy.get("target_regions", []) or ["전국"])
                 match_reasons.append(f"지역 조건 부합 ({regions_str})")
             else:
-                # 지역이 안 맞아도 부분 점수 부여 (타 지역 거주자도 일부 정책 신청 가능)
-                condition_score += self.condition_weights["region"] * 0.2
-                match_reasons.append("지역 외 신청 가능")
+                return 0.0, ["지역 조건 불일치 또는 확인 불가"]
 
             # 소득 조건 체크
             income_match, income_score = self.check_income_match(
-                user_profile.get("income", 0),
+                user_profile.get("income"),
                 policy.get("target_income_max")
             )
 
@@ -555,6 +587,8 @@ class Agent3:
                     match_reasons.append(f"소득 조건 부합 ({policy.get('target_income_max'):,}만원 이하)")
                 else:
                     match_reasons.append("소득 제한 없음")
+            else:
+                return 0.0, ["소득 조건 불일치 또는 확인 불가"]
 
             # 고용상태 조건 체크
             employment_match, employment_score = self.check_employment_match(
@@ -564,12 +598,10 @@ class Agent3:
 
             if employment_match:
                 condition_score += employment_score
-                employment_str = ", ".join(policy.get("target_employment", []))
+                employment_str = ", ".join(policy.get("target_employment") or [])
                 match_reasons.append(f"고용 상태 적합 ({employment_str})")
             else:
-                # 고용상태 미달시 큰 감점
-                condition_score -= 25
-                match_reasons.append("고용 상태 부적합")
+                return 0.0, ["고용 상태 불일치 또는 확인 불가"]
 
             total_score += condition_score
 
@@ -631,11 +663,16 @@ class Agent3:
             matching_results = []
 
             for policy in policies:
-                # 각 정책에 대해 점수 계산
-                score, match_reasons = self.calculate_score(user_profile, policy)
-
-                # 최소 점수 이상인 경우만 포함
-                if score >= min_score:
+                try:
+                    if not isinstance(policy, dict) or not all(
+                        isinstance(policy.get(key), str) and policy[key].strip()
+                        for key in ("policy_id", "title", "category")
+                    ):
+                        continue
+                    score, match_reasons = self.calculate_score(user_profile, policy)
+                    # 0점은 조건 미충족·마감·계산 오류에도 쓰인다.
+                    if not math.isfinite(score) or score <= 0 or score < min_score:
+                        continue
                     result = MatchingResult(
                         policy_id=policy.get("policy_id", ""),
                         title=policy.get("title", ""),
@@ -646,6 +683,9 @@ class Agent3:
                         deadline=policy.get("deadline")
                     )
                     matching_results.append(result)
+                except (TypeError, ValueError):
+                    # 한 건의 잘못된 데이터로 정상 정책까지 버리지 않는다.
+                    continue
 
             # 점수 높은 순으로 정렬
             matching_results.sort(key=lambda x: (-x.score, x.deadline or ""))
